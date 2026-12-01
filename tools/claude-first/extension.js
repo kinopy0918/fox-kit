@@ -1,6 +1,6 @@
 // fox-kit：Antigravity を Claude 中心にする小さな拡張機能
 //  1) 起動時：右側の帯（Gemini の Agent。設定では止められない）を閉じ、左を Claude の会話一覧にする
-//  2) ⌘⇧2（Windows は Ctrl+Shift+2）：範囲を選んで画面を撮る → Claude の入力欄に画像と「この画面を見て」を貼って送る
+//  2) ⌘⇧2（Windows は Ctrl+Shift+2）：範囲を選んで画面を撮る → Claude に「この画面を見て」と送る（Mac は画像ファイルを会話に入れる・Windows は画像と文字を貼る）
 //     外からも呼べる：open "antigravity-ide://fox-kit.claude-first/shot"（Stream Deck などのボタン用）
 //     撮った画像を渡すだけなら …/shot?file=<png のパス>（Mac 全体の ⌘⇧2＝tools/shot-hotkey が使う。撮影は飛ばす）
 const vscode = require("vscode");
@@ -44,6 +44,62 @@ function shotDir() {
   return d;
 }
 
+// Enter をこの Antigravity（プロセス番号）だけに送る。System Events は名前（Electron）で引くので、2つ動いていると別の窓に押す
+const ENTER_JXA = `ObjC.import("AppKit"); ObjC.import("CoreGraphics"); ObjC.bindFunction("CGPreflightPostEventAccess", ["bool", []]);
+function run(a) {
+  const pid = Number(a[0]);
+  if (!$.CGPreflightPostEventAccess()) return "denied";
+  if (a[1] === "1") { const p = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid); if (p.isNil()) return "nopid"; p.activateWithOptions(3); delay(0.4); }
+  for (const down of [true, false]) { const e = $.CGEventCreateKeyboardEvent($(), 36, down); $.CGEventSetFlags(e, 0); $.CGEventPostToPid(pid, e); delay(0.03); }
+  return "ok";
+}`;
+
+// Mac：クリップボードと ⌘V は使わない。貼る指示が遅れて実行され、あとから入れた中身が貼られる（画像だけ・文字だけになる。2026-12-02）。
+// Claude 拡張の addToChat で画像ファイルを直接会話に入れ、Enter は会話ログに届くまで最大3回押す（空の入力欄での Enter は何も起きない）。
+async function sendShotMac(file, msg, send) {
+  const id = String(Date.now());
+  const dir = path.join(os.homedir(), ".fox-shot");                  // 1日より古いものは次に撮ったとき消す。名前が Claude への言葉になる
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  for (const f of fs.readdirSync(dir)) {
+    const p = path.join(dir, f);
+    try { if (Date.now() - fs.statSync(p).mtimeMs > 864e5) fs.unlinkSync(p); } catch (e) {}
+  }
+  const name = (msg.replace(/[\s/\\:"'#?*<>|()]+/g, "").slice(0, 40) || "この画面を見て") + "-" + id + ".png";
+  const shot = path.join(dir, name);
+  fs.copyFileSync(file, shot);
+  await run(["claude-vscode.focus"]);
+  try { await vscode.commands.executeCommand("claude-vscode.addToChat", vscode.Uri.file(shot)); }
+  catch (e) { vscode.window.showWarningMessage("画面は撮れましたが、Claude に渡せませんでした：" + shot); return; }
+  if (!send) return;
+  const pid = Number(process.env.VSCODE_PID) || 0;
+  await wait(800);
+  for (let i = 0; i < 3; i++) {
+    const r = await exec("/usr/bin/osascript", ["-l", "JavaScript", "-e", ENTER_JXA, String(pid), i === 0 ? "1" : "0"]);
+    if (!r.ok || !r.out.includes("ok")) { vscode.window.showWarningMessage("画面は Claude の入力欄に入れました。送信できないので Enter を押してください（システム設定 → アクセシビリティで Antigravity をオン）。"); return; }
+    for (let t = 0; t < 8; t++) { await wait(300); if (delivered(id)) return; }
+  }
+  vscode.window.showWarningMessage("画面は Claude の入力欄に入っています。Enter を押すと送れます。");
+}
+
+// 会話ログ（~/.claude/projects/*/*.jsonl）の最近動いたものの末尾に、この撮影の番号があるか
+function delivered(id) {
+  const root = path.join(os.homedir(), ".claude", "projects");
+  try {
+    for (const d of fs.readdirSync(root)) {
+      let files = []; try { files = fs.readdirSync(path.join(root, d)); } catch (e) { continue; }
+      for (const f of files) {
+        if (!f.endsWith(".jsonl")) continue;
+        const p = path.join(root, d, f), st = fs.statSync(p);
+        if (Date.now() - st.mtimeMs > 15000) continue;
+        const n = Math.min(st.size, 262144), b = Buffer.alloc(n), fd = fs.openSync(p, "r");
+        try { fs.readSync(fd, b, 0, n, st.size - n); } finally { fs.closeSync(fd); }
+        if (b.includes(id)) return true;
+      }
+    }
+  } catch (e) {}
+  return false;
+}
+
 async function shotToClaude(given) {
   const cfg = vscode.workspace.getConfiguration("foxKit.shot");
   const msg = cfg.get("message", "この画面を見て");
@@ -55,20 +111,7 @@ async function shotToClaude(given) {
       await exec("/usr/sbin/screencapture", ["-i", file]);         // 範囲を選ぶ（スペースで窓ごと・Esc でやめる）
     }
     if (!fs.existsSync(file)) return;                                // やめたときは何もしない
-    await exec("/usr/bin/osascript", ["-e", `set the clipboard to (read (POSIX file "${file}") as «class PNGf»)`]);
-    await run(["claude-vscode.focus"]);
-    const script = [
-      'tell application "Antigravity IDE" to activate',
-      "delay 0.4",
-      'tell application "System Events" to keystroke "v" using command down',
-      "delay 0.9",
-      `set the clipboard to ${JSON.stringify(msg)}`,
-      'tell application "System Events" to keystroke "v" using command down',
-      "delay 0.4",
-    ];
-    if (send) script.push('tell application "System Events" to key code 36');
-    const r = await exec("/usr/bin/osascript", script.flatMap((l) => ["-e", l]));
-    if (!r.ok) vscode.window.showWarningMessage("画面は撮れましたが、Claude に貼れませんでした。システム設定 →「プライバシーとセキュリティ」→「アクセシビリティ」で Antigravity をオンにしてください。");
+    await sendShotMac(file, msg, send);
   } else if (process.platform === "win32") {
     // Windows：範囲を選ぶ画面（Win+Shift+S と同じ）を出し、撮れたら Claude に貼って送る
     await exec("explorer.exe", ["ms-screenclip:"]);
@@ -92,7 +135,7 @@ ${send ? "[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')" : ""}`;
 }
 
 function activate(context) {
-  context.subscriptions.push(vscode.commands.registerCommand("foxKit.shotToClaude", () => shotToClaude()));
+  context.subscriptions.push(vscode.commands.registerCommand("foxKit.shotToClaude", (f) => shotToClaude(f)));
   context.subscriptions.push(vscode.window.registerUriHandler({ handleUri(uri) { if (uri.path === "/shot") shotToClaude(new URLSearchParams(uri.query).get("file") || undefined); } }));
   // Agent やエクスプローラーは起動処理の後半で開き直されることがあるので、少し間をおいてもう一度
   setTimeout(claudeFirst, 800);
