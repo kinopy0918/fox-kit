@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# push前の関所（Kiro原則4・6・7）。core.hooksPath で全リポに効く。
+#
+# 1. リポに .fox/check.sh があれば実行し、落ちたら push を止める（境界テスト＝書き直しの契約）
+# 2. コードを含む push を ~/dev/fox-loops/.pushed_queue.jsonl に積む
+#    → 毎晩21時の code_review.py が「push済みの差分」をAIレビューし、直せるものは直す
+#
+# 逃げ道: FOX_SKIP_CHECK=1 git push …（中身を見てから使う）
+set -uo pipefail
+repo="$(git rev-parse --show-toplevel)"
+cd "$repo"; unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX   # check.sh 内の git 操作（一時リポなど）を狂わせない
+QUEUE="$HOME/dev/fox-loops/.pushed_queue.jsonl"
+CODE_RE='\.(py|js|mjs|cjs|ts|tsx|jsx|sh|rb|go|rs|swift|sql)$'
+
+# stdin: <local ref> <local sha> <remote ref> <remote sha>
+ranges=()
+while read -r lref lsha rref rsha; do
+    [ "$lsha" = "0000000000000000000000000000000000000000" ] && continue   # ブランチ削除
+    if [ "$rsha" = "0000000000000000000000000000000000000000" ]; then
+        base="$(git rev-list "$lsha" --not --remotes 2>/dev/null | tail -1)"
+        [ -n "$base" ] && base="$(git rev-parse -q --verify "$base^" 2>/dev/null)"
+    else
+        base="$rsha"
+    fi
+    ranges+=("$base $lsha")
+done
+
+if [ "${FOX_SKIP_CHECK:-0}" = "1" ]; then
+    echo "⚠️  FOX_SKIP_CHECK=1 のため push 前テストを飛ばしました"
+elif [ -x "$repo/.fox/check.sh" ]; then
+    echo "🔎 push前テスト: ${repo##*/}/.fox/check.sh"
+    # timeout は Homebrew の coreutils にしか無い（Air・素の Mac に無い）→ perl の alarm で代用
+    if command -v timeout >/dev/null; then lim=(timeout 150); else lim=(perl -e 'alarm shift; exec @ARGV' 150); fi
+    if ! out="$("${lim[@]}" "$repo/.fox/check.sh" 2>&1)"; then
+        echo "$out" | tail -25
+        echo
+        echo "🚫 push を止めました: 境界テストが通りません（${repo##*/}）"
+        echo "   直してから push。どうしても今出すなら FOX_SKIP_CHECK=1 git push"
+        exit 1
+    fi
+    echo "$out" | tail -2
+fi
+
+# 夜のAIレビューへ積む（コードを含むときだけ・失敗しても push は止めない）
+# code_review.py 自身の自動pushは FOX_NO_QUEUE=1 で積まない（自分の修正を翌晩また見る無限ループ防止）
+[ "${FOX_NO_QUEUE:-0}" = "1" ] && exit 0
+[ -d "${QUEUE%/*}" ] || exit 0   # 待ち行列が無い機械（Air）ではテストだけ
+n=${#ranges[@]}
+for ((i=0; i<n; i++)); do
+    r="${ranges[$i]}"; head="${r##* }"; base="${r% *}"; base="${base// /}"
+    if [ -n "$base" ]; then files="$(git diff --name-only "$base" "$head" 2>/dev/null)"
+    else files="$(git log --name-only --format= "$head" --not --remotes 2>/dev/null)"; fi
+    echo "$files" | grep -qE "$CODE_RE" || continue
+    printf '{"repo":"%s","base":"%s","head":"%s","at":"%s"}\n' \
+        "$repo" "$base" "$head" "$(date '+%Y-%m-%dT%H:%M:%S')" >> "$QUEUE" 2>/dev/null || true
+done
+exit 0

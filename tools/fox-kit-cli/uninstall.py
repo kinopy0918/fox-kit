@@ -197,6 +197,9 @@ def stop_all(p: dict):
         run(["launchctl", "bootout", f"gui/{uid}/{pl.stem}"])
         if pl.exists():
             pl.unlink()
+    hp = run(["git", "config", "--global", "core.hooksPath"])   # キットが有効にした git の関所を外す
+    if hp.returncode == 0 and "fox-git-guard" in (hp.stdout or ""):
+        run(["git", "config", "--global", "--unset", "core.hooksPath"])
     for svc in ("fox-bridge", "fox-kit"):                 # 預かった鍵を消す（同じ名前に複数あるので、無くなるまで）
         while run(["security", "delete-generic-password", "-s", svc]).returncode == 0:
             pass

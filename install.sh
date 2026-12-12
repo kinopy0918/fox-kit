@@ -139,6 +139,18 @@ if [[ $DRY == 0 && -f "$HOME/.claude/CLAUDE.md" ]] && ! grep -q "fox-kit/rules/s
   printf '\n@~/.claude/fox-kit/rules/skill-triggers.md\n' >> "$HOME/.claude/CLAUDE.md"
 fi
 
+# git の関所（秘密を上げない pre-commit／境界テストの pre-push）を全リポで効かせる。
+# 持ち主が自分の hooksPath を決めていれば上書きしない。
+if [[ $DRY == 0 && -x "$HOME/Tools/fox-git-guard/pre-push" ]] && command -v git >/dev/null; then
+  cur="$(git config --global core.hooksPath 2>/dev/null || true)"
+  if [[ -z "$cur" ]]; then
+    git config --global core.hooksPath "$HOME/Tools/fox-git-guard"
+    echo "  git の関所を有効にしました（秘密チェック・push前テスト）"
+  elif [[ "$cur" != *fox-git-guard* ]]; then
+    notice "git の関所は有効にしていません（すでに core.hooksPath=$cur を使っています）"
+  fi
+fi
+
 # ---------------------------------------------------------------- 4. memory
 say "記憶の索引スケルトン"
 slug=$(python3 -c "import re,sys; print(re.sub(r'[^A-Za-z0-9-]', '-', sys.argv[1].rstrip('/')))" "$MEMORY_HOME")
