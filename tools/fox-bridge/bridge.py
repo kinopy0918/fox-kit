@@ -136,13 +136,14 @@ def audit(api, cfg: dict, channel: str, msgs: list[dict], reply: str, attach: li
 def handle(api, platform: str, channel: str, msgs: list[dict], st: dict, cfg: dict):
     ch_state = st.setdefault("channels", {}).setdefault(channel, {})
     texts, files = [], []
-    box, n = c.INBOX / time.strftime("%Y%m%d-%H%M%S"), 0   # 1回分を1つのフォルダに・番号は発言をまたいで通し（同じ名前で上書きしない）
+    box, n = None, 0   # 1回分を1つのフォルダに・番号は発言をまたいで通し（同じ名前で上書きしない）
     for m in msgs:
         t = m["text"].strip()
         if m.get("reply_to"):
             t = f"（返信先: {m['reply_to'][:200]}）\n{t}"
         texts.append(t)
         for fname, url in m["files"]:
+            box = box or att.new_box(c.INBOX)
             dest, n = box / f"{n}_{att.safe_name(fname, n)}", n + 1
             try:
                 files += att.readable(api.download(url, dest))      # 期限付きのURLなので受け取った時点で落とす

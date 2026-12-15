@@ -39,6 +39,8 @@ assert att.discord_files({"content": "x"}) == []
 # collect：受け取れないファイルがあっても止まらず、AI には「受け取れなかった」と渡す
 items = att.collect([("ok.pdf", src.as_uri()), ("ng.pdf", "file:///no/such/file.pdf")], Path(home) / "inbox", log=lambda *a: None)
 assert isinstance(items[0], Path) and items[0].name == "0_ok.pdf" and "ng.pdf は受け取れませんでした" in items[1]
+again = att.collect([("ok.pdf", src.as_uri())], Path(home) / "inbox", log=lambda *a: None)
+assert again[0] != items[0] and items[0].exists()   # 同じ秒に2回受け取っても上書きしない
 
 # 中継（fox-bridge）を通しで：添付つきの発言 → 保存 → AI への頼みに説明文とパスが入る
 seen = {}

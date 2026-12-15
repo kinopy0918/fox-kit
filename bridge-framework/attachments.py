@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -133,9 +134,15 @@ def discord_files(msg: dict) -> list:
     return out
 
 
+def new_box(inbox: Path) -> Path:
+    """受け取り1回分のフォルダ（日時＋ランダム）。同じ秒に2回受け取っても上書きしない。"""
+    inbox.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=inbox))
+
+
 def collect(files: list, inbox: Path, headers: dict | None = None, log=print) -> list:
-    """[(名前, URL, ...)] を inbox/<日時>/ に保存して readable() した結果を返す。失敗は注意書きにして残す。"""
-    day = inbox / time.strftime("%Y%m%d-%H%M%S")
+    """[(名前, URL, ...)] を inbox の新しいフォルダに保存して readable() した結果を返す。失敗は注意書きにして残す。"""
+    day = new_box(inbox)
     items = []
     for i, f in enumerate(files):
         name, url = f[0], f[1]
