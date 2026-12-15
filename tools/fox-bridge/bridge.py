@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common as c           # noqa: E402
 import platforms as pf       # noqa: E402
 import session_guard as sg   # noqa: E402
+import attachments as att    # noqa: E402
 
 POLL = float(os.getenv("FOX_BRIDGE_POLL", "4"))
 MERGE_WAIT = float(os.getenv("FOX_BRIDGE_MERGE_WAIT", "3"))
@@ -118,34 +119,6 @@ def _run_claude(prompt: str, sid: str | None, platform: str, model: str | None):
     return j, ""
 
 
-VIDEO = {".mp4", ".mov", ".m4v", ".webm", ".avi"}
-AUDIO = {".m4a", ".mp3", ".wav", ".aac", ".caf"}
-
-
-def readable(p: Path) -> list:
-    """AIが読める形にして返す。HEIC→jpg、動画→最大8枚のコマ画像（元の動画も残す）。"""
-    ext = p.suffix.lower()
-    if ext in (".heic", ".heif") and not c.WIN:
-        jpg = p.with_suffix(".jpg")
-        if subprocess.run(["sips", "-s", "format", "jpeg", str(p), "--out", str(jpg)], capture_output=True).returncode == 0:
-            return [jpg]
-        return [p]
-    if ext in VIDEO:
-        ff = shutil.which("ffmpeg") or next((x for x in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg") if Path(x).exists()), None)
-        if ff:
-            out = p.parent / (p.stem + "_frames")
-            out.mkdir(exist_ok=True)
-            subprocess.run([ff, "-v", "error", "-i", str(p), "-vf", "fps=1/3,scale=768:-1", "-frames:v", "8",
-                            str(out / "f_%02d.jpg")], capture_output=True)
-            frames = sorted(out.glob("f_*.jpg"))
-            if frames:
-                return [p, *frames]
-        return [p, f"（{p.name} は動画です。コマ画像を作れなかったので中身は見ていません）"]
-    if ext in AUDIO:
-        return [p, f"（{p.name} は音声です。文字起こしが要るなら whisper-cli で起こしてから答えること）"]
-    return [p]
-
-
 def audit(api, cfg: dict, channel: str, msgs: list[dict], reply: str, attach: list):
     """誰に・どこで・何を返したかを #記録 に1行（監査ログ）。"""
     ch = cfg.get("log_channel")
@@ -163,21 +136,22 @@ def audit(api, cfg: dict, channel: str, msgs: list[dict], reply: str, attach: li
 def handle(api, platform: str, channel: str, msgs: list[dict], st: dict, cfg: dict):
     ch_state = st.setdefault("channels", {}).setdefault(channel, {})
     texts, files = [], []
+    box, n = c.INBOX / time.strftime("%Y%m%d-%H%M%S"), 0   # 1回分を1つのフォルダに・番号は発言をまたいで通し（同じ名前で上書きしない）
     for m in msgs:
         t = m["text"].strip()
         if m.get("reply_to"):
             t = f"（返信先: {m['reply_to'][:200]}）\n{t}"
         texts.append(t)
         for fname, url in m["files"]:
+            dest, n = box / f"{n}_{att.safe_name(fname, n)}", n + 1
             try:
-                dest = c.INBOX / time.strftime("%Y%m%d-%H%M%S") / fname
-                files += readable(api.download(url, dest))      # 期限付きのURLなので受け取った時点で落とす
+                files += att.readable(api.download(url, dest))      # 期限付きのURLなので受け取った時点で落とす
             except Exception as e:
                 c.log("添付を取れませんでした:", fname, e)
-                files.append(f"（{fname} は受け取れませんでした。中身を見ていないので、見たことにしないこと）")
+                files.append(f"（{fname} は受け取れませんでした：{e}。中身を見ていないので、見たことにしないこと）")
     prompt = "\n\n".join(x for x in texts if x)
     if files:
-        prompt += "\n\n添付:\n" + "\n".join(f"- {p}" for p in files)
+        prompt += "\n\n" + att.prompt_block(files)
     if not prompt.strip() or (len(msgs) == 1 and not files and NUDGE_RE.match(prompt.strip())):
         return
 

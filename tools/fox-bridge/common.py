@@ -146,14 +146,6 @@ def multipart(fields: dict, files: list[tuple[str, str, bytes]]):
     return bytes(out), f"multipart/form-data; boundary={boundary}"
 
 
-def download(url: str, dest: Path, headers: dict | None = None) -> Path:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(url, headers=headers or {})
-    with urllib.request.urlopen(req, timeout=60) as r, open(dest, "wb") as f:
-        f.write(r.read())
-    return dest
-
-
 def level() -> str:
     """インストーラで答えた慣れ度合い（beginner / expert）。"""
     st = HOME / ".config" / "fox-kit" / "state.env"

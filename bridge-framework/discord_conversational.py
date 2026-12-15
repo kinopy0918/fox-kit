@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-汎用型FOX — Discord会話ボットの既定装備（2点）
+汎用型FOX — Discord会話ボットの既定装備（2点＋添付）
+
+※ 3つ目の既定装備＝送られたファイルを読む、は隣の attachments.py（2026-12-15〜）。
+   collect(discord_files(msg), inbox) の結果を prompt_block() でプロンプトの最後に足す。
 
 ポーリング方式（Gatewayを張らない）でDiscordボットの会話機能を作ると、
 素朴に実装した場合ふつうに抜け落ちる2点。実運用の会話ボットで実際に「抜けている」と

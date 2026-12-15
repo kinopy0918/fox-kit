@@ -8,6 +8,7 @@ import threading
 import urllib.parse
 from pathlib import Path
 
+import attachments as att
 import common as c
 
 
@@ -84,7 +85,7 @@ class Discord:
             out.append({
                 "id": m["id"], "user": a.get("id"), "name": a.get("global_name") or a.get("username"),
                 "bot": bool(a.get("bot")), "text": m.get("content", ""),
-                "files": [(x["filename"], x["url"]) for x in m.get("attachments", [])],
+                "files": [(n, u) for n, u, _ in att.discord_files(m)],   # 返信先の発言に付いたファイルも
                 "reply_to": (m.get("referenced_message") or {}).get("content", ""),
             })
         return out
@@ -116,7 +117,7 @@ class Discord:
         return stop
 
     def download(self, url: str, dest: Path):
-        return c.download(url, dest)
+        return att.save(url, dest)
 
 
 # ================================================================== Slack
@@ -206,7 +207,7 @@ class Slack:
         return ev
 
     def download(self, url: str, dest: Path):
-        return c.download(url, dest, headers=self.h)
+        return att.save(url, dest, headers=self.h)
 
 
 def to_mrkdwn(text: str) -> str:
